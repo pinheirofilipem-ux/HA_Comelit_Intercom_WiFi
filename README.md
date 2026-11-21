@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="custom_components/comelit_intercom_wifi/brand/dark_logo.png">
+    <img src="custom_components/comelit_intercom_wifi/brand/logo.png" alt="Comelit" width="360">
+  </picture>
+</p>
+
 # Comelit Intercom Wi-Fi for Home Assistant
 
 One integration for a Comelit ViP Wi-Fi video door entry system (tested on a **PL6741 People
@@ -143,6 +150,11 @@ root (the video/door tools read it), or environment variables `COMELIT_EMAIL` /
 - Discovery happens at start-up: reload the integration after adding devices.
 - If `aiortc` cannot be installed, video is disabled with an error in the log and the doorbell
   still works (and vice versa for `firebase-messaging`).
+
+## Brand images
+`custom_components/comelit_intercom_wifi/brand/` holds the icon and logo (light and dark) that
+Home Assistant shows for the integration. The Comelit logo and icon come from the Home
+Assistant brands repository; Comelit is a trademark of Comelit Group S.p.A.
 
 ## Privacy
 Use only your own account and devices. Credentials are stored in Home Assistant's config
