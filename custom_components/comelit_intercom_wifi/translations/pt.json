@@ -1,0 +1,98 @@
+{
+  "title": "Comelit Intercom Wi-Fi",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ligar a conta Comelit",
+        "description": "Inicie sessão com a conta usada na app Comelit. A configuração descobre os dispositivos sem abrir portas nem iniciar vídeo.",
+        "data": {
+          "email": "Email",
+          "password": "Palavra-passe"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Voltar a ligar a Comelit",
+        "description": "Introduza a palavra-passe atual de {email}.",
+        "data": {
+          "password": "Palavra-passe"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "A Comelit rejeitou as credenciais ou a resposta de autorização.",
+      "cannot_connect": "Não foi possível comunicar com a Comelit. Tente mais tarde.",
+      "no_devices": "Não foram encontrados dispositivos Comelit nesta conta."
+    },
+    "abort": {
+      "already_configured": "Esta conta já está configurada.",
+      "reauth_successful": "Credenciais Comelit atualizadas."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opções Comelit",
+        "description": "O vídeo em direto e os eventos da campainha podem ser desligados separadamente. HD é só um pedido: alguns monitores continuam a enviar 320×240. A câmara e a abertura de porta abaixo são o que um ecrã (por exemplo, um tablet na parede) deve usar quando tocam à campainha; deixe vazio para usar a câmara da entrada e a abertura de porta desta integração.",
+        "data": {
+          "enable_video": "Vídeo em direto (câmara WebRTC e gravação)",
+          "enable_doorbell": "Eventos da campainha (canal push, fotografia, sensor a tocar)",
+          "resolution": "Resolução de vídeo pedida",
+          "camera_entity": "Câmara a abrir quando tocam",
+          "release_entity": "Abrir porta (botão, fechadura ou interruptor)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "activate": {
+        "name": "Ativar"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Campainha",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring": "A tocar",
+              "answered": "Atendida",
+              "missed_call": "Chamada perdida"
+            }
+          }
+        }
+      }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Fotografia da campainha"
+      }
+    },
+    "binary_sensor": {
+      "ringing": {
+        "name": "A tocar"
+      }
+    },
+    "camera": {
+      "snapshot_camera": {
+        "name": "Câmara da fotografia"
+      }
+    }
+  },
+  "services": {
+    "record": {
+      "name": "Gravar vídeo",
+      "description": "Grava um MP4 sem som da câmara da porta. O tempo começa a contar quando chega vídeo. O ficheiro existente só é substituído depois de validado.",
+      "fields": {
+        "filename": {
+          "name": "Ficheiro",
+          "description": "Caminho absoluto .mp4 numa pasta existente listada em allowlist_external_dirs."
+        },
+        "duration": {
+          "name": "Duração",
+          "description": "Segundos a gravar depois de receber a primeira imagem."
+        }
+      }
+    }
+  }
+}

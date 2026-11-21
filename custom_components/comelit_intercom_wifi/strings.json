@@ -1,0 +1,98 @@
+{
+  "title": "Comelit Intercom Wi-Fi",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect your Comelit account",
+        "description": "Sign in with the account used in the Comelit app. Setup discovers devices without activating doors or starting video.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect Comelit",
+        "description": "Enter the current password for {email}.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Comelit rejected the credentials or authorization response.",
+      "cannot_connect": "Unable to communicate with Comelit. Try again later.",
+      "no_devices": "No Comelit devices were found on this account."
+    },
+    "abort": {
+      "already_configured": "This account is already configured.",
+      "reauth_successful": "Comelit credentials updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Comelit options",
+        "description": "Live video and doorbell events can be switched off independently. HD is only a request: some monitors still deliver 320×240. The camera and door release below are what a display (e.g. a wall tablet) should use when the doorbell rings; leave them empty to use this integration's own entrance camera and door release.",
+        "data": {
+          "enable_video": "Live video (WebRTC camera and recording)",
+          "enable_doorbell": "Doorbell events (push channel, snapshot, ringing sensor)",
+          "resolution": "Requested video resolution",
+          "camera_entity": "Camera to open on a ring",
+          "release_entity": "Door release (button, lock or switch)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "activate": {
+        "name": "Activate"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Doorbell",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring": "Ring",
+              "answered": "Answered",
+              "missed_call": "Missed call"
+            }
+          }
+        }
+      }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Doorbell snapshot"
+      }
+    },
+    "binary_sensor": {
+      "ringing": {
+        "name": "Ringing"
+      }
+    },
+    "camera": {
+      "snapshot_camera": {
+        "name": "Snapshot camera"
+      }
+    }
+  },
+  "services": {
+    "record": {
+      "name": "Record video",
+      "description": "Record a silent MP4 from the door camera. The timer starts after video arrives. Existing output is replaced only after successful validation.",
+      "fields": {
+        "filename": {
+          "name": "Filename",
+          "description": "Absolute .mp4 path in an existing directory listed in allowlist_external_dirs."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "Seconds to record after receiving the first video frame."
+        }
+      }
+    }
+  }
+}
