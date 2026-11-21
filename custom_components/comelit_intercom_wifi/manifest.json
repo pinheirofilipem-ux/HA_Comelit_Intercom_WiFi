@@ -1,0 +1,15 @@
+{
+  "domain": "comelit_intercom_wifi",
+  "name": "Comelit Intercom Wi-Fi",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/pinheirofilipem-ux/HA_Comelit_Intercom_WiFi",
+  "integration_type": "hub",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/pinheirofilipem-ux/HA_Comelit_Intercom_WiFi/issues",
+  "requirements": [
+    "firebase-messaging>=0.4.5,<0.5",
+    "aiortc @ https://github.com/aiortc/aiortc/archive/34b5fd3409220e1aeb8b62f2c56a9ae2085ca8c8.zip"
+  ],
+  "version": "0.1.0"
+}
