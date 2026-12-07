@@ -12,7 +12,7 @@ from packaging.requirements import Requirement
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_manifest_and_test_environment_use_same_pinned_source():
+def test_manifest_and_test_environment_use_same_aiortc_requirement():
     manifest = json.loads(
         (ROOT / "custom_components/comelit_intercom_wifi/manifest.json").read_text()
     )
@@ -20,11 +20,8 @@ def test_manifest_and_test_environment_use_same_pinned_source():
     assert requirement in (ROOT / "requirements-test.txt").read_text().splitlines()
     parsed = Requirement(requirement)
     assert parsed.name == "aiortc"
-    assert parsed.url.endswith("/34b5fd3409220e1aeb8b62f2c56a9ae2085ca8c8.zip")
-    source = json.loads(
-        importlib.metadata.distribution("aiortc").read_text("direct_url.json")
-    )
-    assert source["url"] == parsed.url
+    assert parsed.url is None  # hassfest rejects URL requirements
+    assert importlib.metadata.version("aiortc") in parsed.specifier
 
 
 def test_aiortc_supports_home_assistant_pinned_av():

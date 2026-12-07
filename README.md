@@ -190,4 +190,5 @@ The second command loads the whole integration in a real Home Assistant core wit
 cloud mocked; it is separate because that plugin blocks the sockets the WebRTC tests use.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs both, plus `hassfest` (Home Assistant's
-integration validator) and the HACS validation, on every pull request and push to `main`.
+integration validator) and the HACS validation (skipped while the repository is private: the
+HACS action only validates public repositories), on every pull request and push to `main`.
