@@ -10,4 +10,4 @@ ruff>=0.12
 numpy>=2.0
 PyTurboJPEG==1.8.3
 ha-ffmpeg>=3.2
-pytest-homeassistant-custom-component
+pytest-homeassistant-custom-component==0.13.373  # matches homeassistant==2026.10.2

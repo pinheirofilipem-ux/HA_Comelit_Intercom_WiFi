@@ -35,7 +35,7 @@ def test_fetch_without_auth_and_never_leaks_token():
     assert seen == [None]
 
 def test_image_size_png_and_jpeg():
-    import struct, zlib
+    import struct
     png = (b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 640, 360)
            + b"\x08\x02\x00\x00\x00")
     assert snap.image_size(png) == (640, 360)
