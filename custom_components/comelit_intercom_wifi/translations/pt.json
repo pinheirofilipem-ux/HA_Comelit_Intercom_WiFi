@@ -71,11 +71,22 @@
     "binary_sensor": {
       "ringing": {
         "name": "A tocar"
+      },
+      "push_connected": {
+        "name": "Push da campainha"
       }
     },
     "camera": {
       "snapshot_camera": {
         "name": "Câmara da fotografia"
+      }
+    },
+    "sensor": {
+      "last_push": {
+        "name": "Último push"
+      },
+      "channel_expires": {
+        "name": "Canal push expira"
       }
     }
   },
@@ -93,6 +104,16 @@
           "description": "Segundos a gravar depois de receber a primeira imagem."
         }
       }
+    }
+  },
+  "issues": {
+    "push_channel_failing": {
+      "title": "O canal push da campainha Comelit está a falhar",
+      "description": "O canal push da campainha de {title} não pôde ser verificado nem renovado várias vezes seguidas (último erro: {error}). Os eventos da campainha podem deixar de chegar. Verifique a ligação à internet do Home Assistant e se a app Comelit continua a funcionar; a integração tenta de novo a cada 12 horas e este aviso desaparece quando uma verificação correr bem. Recarregar a integração tenta logo."
+    },
+    "push_disconnected": {
+      "title": "A campainha Comelit não está a receber pushes",
+      "description": "A ligação de {title} ao serviço de push (Firebase Cloud Messaging) está em baixo há mais de 30 minutos, por isso os eventos da campainha não conseguem chegar. Volta a ligar sozinha quando a rede o permitir; se continuar, verifique a ligação à internet do Home Assistant (TCP de saída para mtalk.google.com, porta 5228) e recarregue a integração."
     }
   }
 }

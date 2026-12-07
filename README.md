@@ -83,6 +83,24 @@ Each event carries `call_id` (and for `ring`, `endpoint_id`) plus `snapshot_enti
 snapshot image entity has the same `call_id`, so a display can wait for the picture of that
 exact call. Only the last snapshot is kept (in `.storage`, to survive restarts).
 
+### Is the doorbell working? (diagnostics)
+A doorbell that silently stops receiving events is the worst failure, so the integration shows
+its push health on the **Comelit Intercom** device (diagnostic entities):
+
+| Entity | Meaning |
+| --- | --- |
+| **Doorbell push** (connectivity) | ON while events can arrive: connected to the push service and the last channel check (every 12 h) succeeded. Attributes: `fcm_connected`, `channel_check_ok`, `last_channel_check`, `consecutive_check_failures`. |
+| **Last push** | When the cloud last delivered anything on our channel (rings, call events). Kept across restarts. |
+| **Push channel expires** | Expiry of our channel; it is renewed automatically 30 days before. |
+
+**Settings → Repairs** shows a warning when the channel check fails twice in a row (24 h) or the
+push connection has been down for more than 30 minutes; it disappears by itself once things
+recover. If Comelit rejects the account (for example after a password change), Home Assistant
+asks for the new password (reauthentication) instead.
+
+Entity ids get the area as prefix when the device is in an area, e.g.
+`event.entry_hallway_comelit_intercom_doorbell`. Check yours under Settings → Entities.
+
 ### HomeKit (doorbell notification with the snapshot)
 ```yaml
 homekit:
@@ -170,3 +188,6 @@ pytest -p pytest_homeassistant_custom_component.plugins tests/test_setup.py
 ```
 The second command loads the whole integration in a real Home Assistant core with the Comelit
 cloud mocked; it is separate because that plugin blocks the sockets the WebRTC tests use.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs both, plus `hassfest` (Home Assistant's
+integration validator) and the HACS validation, on every pull request and push to `main`.

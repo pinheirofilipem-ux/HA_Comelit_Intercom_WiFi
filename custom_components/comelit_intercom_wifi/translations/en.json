@@ -71,11 +71,22 @@
     "binary_sensor": {
       "ringing": {
         "name": "Ringing"
+      },
+      "push_connected": {
+        "name": "Doorbell push"
       }
     },
     "camera": {
       "snapshot_camera": {
         "name": "Snapshot camera"
+      }
+    },
+    "sensor": {
+      "last_push": {
+        "name": "Last push"
+      },
+      "channel_expires": {
+        "name": "Push channel expires"
       }
     }
   },
@@ -93,6 +104,16 @@
           "description": "Seconds to record after receiving the first video frame."
         }
       }
+    }
+  },
+  "issues": {
+    "push_channel_failing": {
+      "title": "Comelit doorbell push channel is failing",
+      "description": "The doorbell push channel of {title} could not be checked or renewed several times in a row (last error: {error}). Doorbell events may stop arriving. Check the internet connection of Home Assistant and that the Comelit app still works; the integration keeps retrying every 12 hours and this warning disappears once a check succeeds. Reloading the integration retries immediately."
+    },
+    "push_disconnected": {
+      "title": "Comelit doorbell is not receiving pushes",
+      "description": "The connection of {title} to the push service (Firebase Cloud Messaging) has been down for more than 30 minutes, so doorbell events cannot arrive. It reconnects by itself when the network allows; if this persists, check the internet connection of Home Assistant (outbound TCP to mtalk.google.com, port 5228) and reload the integration."
     }
   }
 }

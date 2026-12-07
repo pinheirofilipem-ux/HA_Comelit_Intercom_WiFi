@@ -6,19 +6,23 @@ and OFF on answered / missed_call (or after RING_MAX seconds).
 """
 from __future__ import annotations
 
-from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
+from homeassistant.const import EntityCategory
 from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later
 
 from .entity import hub_device_info
 from .const import (EVENT_ANSWERED, EVENT_MISSED_CALL, EVENT_RING, RING_MAX,
-                    SIGNAL_DOORBELL, SIGNAL_SNAPSHOT, SNAPSHOT_WAIT)
+                    SIGNAL_DOORBELL, SIGNAL_HEALTH, SIGNAL_SNAPSHOT, SNAPSHOT_WAIT)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     if entry.runtime_data.doorbell is not None:
-        async_add_entities([ComelitRinging(entry)])
+        async_add_entities([ComelitRinging(entry), ComelitPushConnected(entry)])
 
 
 class ComelitRinging(BinarySensorEntity):
@@ -100,3 +104,41 @@ class ComelitRinging(BinarySensorEntity):
     def _expire(self, _now) -> None:
         self._off_cancel = None
         self._set(False)
+
+
+class ComelitPushConnected(BinarySensorEntity):
+    """ON while doorbell events can arrive: FCM connected and the last channel check OK."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "push_connected"
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, entry) -> None:
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_push_connected"
+        self._attr_device_info = hub_device_info(entry)
+
+    @property
+    def _health(self):
+        return self._entry.runtime_data.doorbell.health
+
+    @property
+    def is_on(self) -> bool:
+        return self._health.connected and self._health.check_ok
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        h = self._health
+        return {
+            "fcm_connected": h.connected,
+            "channel_check_ok": h.check_ok,
+            "last_channel_check": h.last_check.isoformat() if h.last_check else None,
+            "consecutive_check_failures": h.check_failures,
+        }
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, f"{SIGNAL_HEALTH}_{self._entry.entry_id}", self.async_write_ha_state))

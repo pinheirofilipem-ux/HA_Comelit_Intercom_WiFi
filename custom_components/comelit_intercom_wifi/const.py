@@ -52,6 +52,13 @@ EVENT_TYPES = [EVENT_RING, EVENT_ANSWERED, EVENT_MISSED_CALL]
 
 SIGNAL_DOORBELL = f"{DOMAIN}_doorbell"
 SIGNAL_SNAPSHOT = f"{DOMAIN}_snapshot"
+SIGNAL_HEALTH = f"{DOMAIN}_health"
+
+# Push health: Repairs issues
+CHANNEL_FAILURES_ISSUE = 2        # consecutive failed channel checks (12 h apart)
+DISCONNECTED_ISSUE_AFTER = 1800   # s: FCM connection down this long
+ISSUE_CHANNEL = "push_channel_failing"
+ISSUE_DISCONNECTED = "push_disconnected"
 
 # "Ringing" binary sensor (the one to link to HomeKit)
 SNAPSHOT_WAIT = 4    # s: wait for this call's snapshot before turning on, then turn on anyway
