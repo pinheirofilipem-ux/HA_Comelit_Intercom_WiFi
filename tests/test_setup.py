@@ -1,5 +1,6 @@
 """Load the whole integration in a real Home Assistant core (Comelit cloud and FCM mocked)."""
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -41,6 +42,10 @@ def cloud():
     client = AsyncMock()
     client.discover.return_value = ENDPOINTS
     push = AsyncMock()
+    push.health = doorbell.PushHealth(
+        connected=True,
+        channel_expires=datetime(2027, 11, 17, 11, 53, 36, tzinfo=timezone.utc))
+    push.async_remove_issues = Mock()
     video = AsyncMock()
     media = Mock()
     media.VideoManager.return_value = video
@@ -84,11 +89,27 @@ async def test_full_setup_creates_video_release_and_doorbell_entities(hass, clou
         "image.comelit_intercom_doorbell_snapshot",
         "binary_sensor.comelit_intercom_ringing",
         "camera.comelit_intercom_snapshot_camera",
+        "binary_sensor.comelit_intercom_doorbell_push",
+        "sensor.comelit_intercom_last_push",
+        "sensor.comelit_intercom_push_channel_expires",
     }
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     hub = next(d for d in devices if d.name == "Comelit Intercom")
     assert {d.name for d in devices if d.via_device_id == hub.id} == {
         "Entrada", "Fechadura entrada"}
+
+    # Push health (diagnostic)
+    assert hass.states.get("binary_sensor.comelit_intercom_doorbell_push").state == "on"
+    assert hass.states.get("sensor.comelit_intercom_push_channel_expires").state == (
+        "2027-11-17T11:53:36+00:00")
+    assert hass.states.get("sensor.comelit_intercom_last_push").state == "unknown"
+    push.health.last_push = datetime(2026, 12, 7, 18, 0, tzinfo=timezone.utc)
+    push.health.check_ok = False
+    async_dispatcher_send(hass, f"{DOMAIN}_health_{entry.entry_id}")
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.comelit_intercom_last_push").state == (
+        "2026-12-07T18:00:00+00:00")
+    assert hass.states.get("binary_sensor.comelit_intercom_doorbell_push").state == "off"
 
     # A display reads these to open the camera / door on a ring.
     attrs = hass.states.get("event.comelit_intercom_doorbell").attributes
@@ -109,6 +130,7 @@ async def test_full_setup_creates_video_release_and_doorbell_entities(hass, clou
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     push.async_stop.assert_awaited_once()
+    push.async_remove_issues.assert_called_once()
 
 
 async def test_options_can_switch_off_doorbell(hass, cloud):

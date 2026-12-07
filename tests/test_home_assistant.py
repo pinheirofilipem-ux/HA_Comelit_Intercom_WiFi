@@ -314,12 +314,14 @@ async def test_channel_falls_back_to_discovered_endpoint_binding(hass):
 async def test_doorbell_entities_only_when_doorbell_enabled(hass):
     from custom_components.comelit_intercom_wifi import binary_sensor, camera, event, image
 
-    for module in (binary_sensor, event, image):
+    from custom_components.comelit_intercom_wifi import sensor
+
+    for module, count in ((binary_sensor, 2), (event, 1), (image, 1), (sensor, 2)):
         added = Mock()
         await module.async_setup_entry(hass, entry(), added)
         added.assert_not_called()
         await module.async_setup_entry(hass, entry(doorbell=AsyncMock()), added)
-        assert len(list(added.call_args.args[0])) == 1
+        assert len(list(added.call_args.args[0])) == count
     added = Mock()
     await camera.async_setup_entry(hass, entry(), added)
     assert [type(e).__name__ for e in added.call_args.args[0]] == ["ComelitCamera"]
@@ -375,3 +377,91 @@ async def test_doorbell_failure_classification(hass, monkeypatch):
                             AsyncMock(side_effect=failure))
         with pytest.raises(expected):
             await async_setup_entry(hass, entry())
+
+
+# --- Push health, Repairs and reauth ---------------------------------------------------
+
+def _push(hass, monkeypatch, client=None):
+    account = _channel_entry(hass)
+    account.title = "user@example.invalid"
+    push = doorbell_mod.DoorbellPush(hass, account, client or AsyncMock(), [])
+    push._fcm = Mock(connected=True)
+    issues = {}
+    monkeypatch.setattr(doorbell_mod.ir, "async_create_issue",
+                        lambda hass_, domain, issue_id, **kw: issues.__setitem__(issue_id, kw))
+    monkeypatch.setattr(doorbell_mod.ir, "async_delete_issue",
+                        lambda hass_, domain, issue_id: issues.pop(issue_id, None))
+    return account, push, issues
+
+
+async def test_channel_check_failures_raise_and_clear_a_repair_issue(hass, monkeypatch):
+    client = AsyncMock()
+    account, push, issues = _push(hass, monkeypatch, client)
+    monkeypatch.setattr(doorbell_mod, "async_ensure_channel",
+                        AsyncMock(side_effect=ComelitError("Comelit request failed (HTTP 500)")))
+    await push._async_periodic_check()
+    assert not push.health.check_ok and issues == {}
+    await push._async_periodic_check()
+    issue = issues[f"push_channel_failing_{account.entry_id}"]
+    assert issue["translation_placeholders"]["error"] == "Comelit request failed (HTTP 500)"
+    doorbell_mod.async_ensure_channel.side_effect = None
+    doorbell_mod.async_ensure_channel.return_value = None
+    await push._async_periodic_check()
+    assert push.health.check_ok and push.health.check_failures == 0 and issues == {}
+    account.async_start_reauth.assert_not_called()
+
+
+async def test_channel_check_auth_failure_starts_reauth(hass, monkeypatch):
+    account, push, issues = _push(hass, monkeypatch)
+    monkeypatch.setattr(doorbell_mod, "async_ensure_channel",
+                        AsyncMock(side_effect=ComelitAuthError("expired")))
+    await push._async_periodic_check()
+    account.async_start_reauth.assert_called_once_with(hass)
+    assert not push.health.check_ok and issues == {}
+
+
+async def test_snapshot_auth_failure_starts_reauth(hass, monkeypatch):
+    client = AsyncMock()
+    client.access_token.side_effect = ComelitAuthError("expired")
+    account, push, _ = _push(hass, monkeypatch, client)
+    monkeypatch.setattr(doorbell_mod, "async_get_clientsession", Mock())
+    await push._handle_snapshot({"snapshot_url": "https://x.comelitgroup.com/s.jpg"})
+    account.async_start_reauth.assert_called_once_with(hass)
+
+
+async def test_long_disconnection_raises_issue_until_reconnected(hass, monkeypatch):
+    from datetime import timedelta
+
+    account, push, issues = _push(hass, monkeypatch)
+    published = Mock()
+    monkeypatch.setattr(push, "_publish", published)
+    push.health.connected = True
+    push._fcm.connected = False
+    push._poll_connection()
+    assert push.health.connected is False and issues == {}
+    published.assert_called_once()
+    push.health.disconnected_since -= timedelta(minutes=31)
+    push._poll_connection()
+    assert f"push_disconnected_{account.entry_id}" in issues
+    push._fcm.connected = True
+    push._poll_connection()
+    assert issues == {} and push.health.connected and push.health.disconnected_since is None
+
+
+async def test_any_push_updates_last_push(hass, monkeypatch):
+    _, push, _ = _push(hass, monkeypatch)
+    push._on_push()
+    await hass.async_block_till_done()
+    assert push.health.last_push is not None
+
+
+async def test_ensure_channel_reports_expiry(hass):
+    account = _channel_entry(hass, channel_id="ours", client_id="cid")
+    ours = {**PHONE, "channelId": "ours", "token": "FCM", "enabled": True,
+            "expiresAt": "2099-01-01T00:00:00.000Z"}
+    client = AsyncMock()
+    client.list_channels.return_value = [ours]
+    expires = await doorbell_mod.async_ensure_channel(hass, account, client, [], "FCM")
+    assert expires.year == 2099
+    expires = await doorbell_mod.async_ensure_channel(hass, account, client, [], "NEW")
+    assert expires.year >= 2027        # freshly registered: about a year from now

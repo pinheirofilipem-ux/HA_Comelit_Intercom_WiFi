@@ -7,37 +7,57 @@ Imports firebase_messaging, so this module is only loaded when the doorbell is e
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 
 from .api import ComelitAuthError, ComelitClient, ComelitError
 from .channels import (DEFAULT_PROFILE_ID, build_channel, new_channel_id,
-                       new_firebase_installation_id, pick_vip_channel,
+                       new_firebase_installation_id, parse_instant, pick_vip_channel,
                        remote_device_from_endpoint_ids, renewal_reason)
-from .const import (CONF_CHANNEL_ID, CONF_CLIENT_ID, CONF_FCM_CREDENTIALS,
-                    SIGNAL_DOORBELL, SIGNAL_SNAPSHOT)
+from .const import (CHANNEL_FAILURES_ISSUE, CONF_CHANNEL_ID, CONF_CLIENT_ID,
+                    CONF_FCM_CREDENTIALS, DISCONNECTED_ISSUE_AFTER, DOMAIN, ISSUE_CHANNEL,
+                    ISSUE_DISCONNECTED, SIGNAL_DOORBELL, SIGNAL_HEALTH, SIGNAL_SNAPSHOT)
 from .fcm_push import FcmListener
 from .snapshot import SnapshotError, async_fetch_snapshot, async_save_snapshot
 
 _LOGGER = logging.getLogger(__name__)
 CHECK_INTERVAL = timedelta(hours=12)   # access tokens last 7 days, channels ~1 year
+CONNECTION_POLL = timedelta(minutes=1)
+
+
+@dataclass
+class PushHealth:
+    """What the diagnostic entities show about the doorbell push."""
+
+    connected: bool = False
+    last_push: datetime | None = None          # any FCM message for our channel
+    channel_expires: datetime | None = None
+    last_check: datetime | None = None
+    check_ok: bool = True
+    check_failures: int = 0                    # consecutive
+    disconnected_since: datetime | None = None
 
 
 async def async_ensure_channel(hass: HomeAssistant, entry: ConfigEntry,
                                client: ComelitClient, endpoint_ids: list[str],
-                               fcm_token: str) -> None:
-    """Register our push channel, or renew it if missing / token changed / near expiry."""
+                               fcm_token: str) -> datetime | None:
+    """Register our push channel, or renew it if missing / token changed / near expiry.
+
+    Returns when the (possibly new) channel expires.
+    """
     channels = await client.list_channels()
     channel_id = entry.data.get(CONF_CHANNEL_ID) or new_channel_id()
     ours = next((c for c in channels if c.get("channelId") == channel_id), None)
     reason = renewal_reason(ours, fcm_token, datetime.now(timezone.utc))
     if reason is None:
-        return
+        return parse_instant(ours.get("expiresAt"))
     _LOGGER.info("Comelit push channel needs registration (%s)", reason)
 
     source = ours if ours and ours.get("remoteDevice") and ours.get("profileId") \
@@ -65,10 +85,15 @@ async def async_ensure_channel(hass: HomeAssistant, entry: ConfigEntry,
     if entry.data.get(CONF_CLIENT_ID) != client_id or entry.data.get(CONF_CHANNEL_ID) != channel_id:
         hass.config_entries.async_update_entry(
             entry, data={**entry.data, CONF_CLIENT_ID: client_id, CONF_CHANNEL_ID: channel_id})
+    return parse_instant(body["expiresAt"])
+
+
+def issue_id(kind: str, entry: ConfigEntry) -> str:
+    return f"{kind}_{entry.entry_id}"
 
 
 class DoorbellPush:
-    """Owns the FCM connection and the periodic channel check for one config entry."""
+    """Owns the FCM connection, the periodic channel check and the push health."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: ComelitClient,
                  endpoint_ids: list[str]) -> None:
@@ -77,37 +102,104 @@ class DoorbellPush:
         self._client = client
         self._endpoint_ids = endpoint_ids
         self._fcm: FcmListener | None = None
-        self._unsub_check = None
+        self._fcm_token = ""
+        self._unsubs: list = []
+        self.health = PushHealth()
 
     async def async_start(self) -> None:
         self._fcm = FcmListener(self._entry.data.get(CONF_FCM_CREDENTIALS),
-                                self._save_creds, self._on_event)
-        fcm_token = await self._fcm.async_start()
+                                self._save_creds, self._on_event, self._on_push)
+        self._fcm_token = await self._fcm.async_start()
         try:
-            await async_ensure_channel(self._hass, self._entry, self._client,
-                                       self._endpoint_ids, fcm_token)
+            self.health.channel_expires = await async_ensure_channel(
+                self._hass, self._entry, self._client, self._endpoint_ids, self._fcm_token)
         except BaseException:
             await self.async_stop()
             raise
-
-        async def _periodic_check(_now) -> None:
-            try:
-                await async_ensure_channel(self._hass, self._entry, self._client,
-                                           self._endpoint_ids, fcm_token)
-            except ComelitError as err:
-                _LOGGER.warning("Comelit push channel check failed, will retry: %s", err)
-
-        self._unsub_check = async_track_time_interval(
-            self._hass, _periodic_check, CHECK_INTERVAL)
+        self.health.last_check = _now()
+        self.health.connected = self._fcm.connected
+        self._unsubs.append(async_track_time_interval(
+            self._hass, self._async_periodic_check, CHECK_INTERVAL))
+        self._unsubs.append(async_track_time_interval(
+            self._hass, self._poll_connection, CONNECTION_POLL))
 
     async def async_stop(self) -> None:
-        if self._unsub_check:
-            self._unsub_check()
-            self._unsub_check = None
+        while self._unsubs:
+            self._unsubs.pop()()
         if self._fcm is not None:
             fcm, self._fcm = self._fcm, None
             await fcm.async_stop()
 
+    @callback
+    def async_remove_issues(self) -> None:
+        for kind in (ISSUE_CHANNEL, ISSUE_DISCONNECTED):
+            ir.async_delete_issue(self._hass, DOMAIN, issue_id(kind, self._entry))
+
+    # --- health --------------------------------------------------------------------------
+    @callback
+    def _publish(self) -> None:
+        async_dispatcher_send(self._hass, f"{SIGNAL_HEALTH}_{self._entry.entry_id}")
+
+    @callback
+    def _set_issue(self, kind: str, active: bool, **placeholders: str) -> None:
+        if active:
+            ir.async_create_issue(
+                self._hass, DOMAIN, issue_id(kind, self._entry), is_fixable=False,
+                severity=ir.IssueSeverity.WARNING, translation_key=kind,
+                translation_placeholders={"title": self._entry.title, **placeholders})
+        else:
+            ir.async_delete_issue(self._hass, DOMAIN, issue_id(kind, self._entry))
+
+    async def _async_periodic_check(self, _time=None) -> None:
+        health = self.health
+        health.last_check = _now()
+        try:
+            health.channel_expires = await async_ensure_channel(
+                self._hass, self._entry, self._client, self._endpoint_ids, self._fcm_token)
+        except ComelitAuthError as err:
+            # The password changed or the account was blocked: ask for it again.
+            _LOGGER.warning("Comelit rejected the account during the push channel check: %s",
+                            err)
+            health.check_ok = False
+            self._entry.async_start_reauth(self._hass)
+        except ComelitError as err:
+            _LOGGER.warning("Comelit push channel check failed, will retry: %s", err)
+            health.check_ok = False
+            health.check_failures += 1
+            if health.check_failures >= CHANNEL_FAILURES_ISSUE:
+                self._set_issue(ISSUE_CHANNEL, True, error=str(err))
+        else:
+            health.check_ok = True
+            health.check_failures = 0
+            self._set_issue(ISSUE_CHANNEL, False)
+        self._publish()
+
+    @callback
+    def _poll_connection(self, _time=None) -> None:
+        if self._fcm is None:
+            return
+        health, connected = self.health, self._fcm.connected
+        if connected:
+            if health.disconnected_since is not None:
+                _LOGGER.info("Doorbell push connection restored")
+            health.disconnected_since = None
+            self._set_issue(ISSUE_DISCONNECTED, False)
+        elif health.disconnected_since is None:
+            health.disconnected_since = _now()
+        elif (_now() - health.disconnected_since).total_seconds() >= DISCONNECTED_ISSUE_AFTER:
+            self._set_issue(ISSUE_DISCONNECTED, True)
+        if connected != health.connected:
+            health.connected = connected
+            self._publish()
+
+    def _on_push(self) -> None:
+        """Any FCM message arrived (may run outside the event loop thread)."""
+        def _record() -> None:
+            self.health.last_push = _now()
+            self._publish()
+        self._hass.loop.call_soon_threadsafe(_record)
+
+    # --- events --------------------------------------------------------------------------
     def _save_creds(self, creds: dict) -> None:
         self._hass.config_entries.async_update_entry(
             self._entry, data={**self._entry.data, CONF_FCM_CREDENTIALS: creds})
@@ -131,6 +223,7 @@ class DoorbellPush:
                 body, ctype, _ = await async_fetch_snapshot(session, evt["snapshot_url"], token)
             except ComelitAuthError as err:
                 _LOGGER.warning("Could not log in to download the doorbell snapshot: %s", err)
+                self._entry.async_start_reauth(self._hass)
                 return
             except (SnapshotError, ComelitError) as err:
                 if attempt == 0:      # token may have expired: log in again once
@@ -142,3 +235,7 @@ class DoorbellPush:
             async_dispatcher_send(self._hass, f"{SIGNAL_SNAPSHOT}_{self._entry.entry_id}", {
                 "image": body, "content_type": ctype, "call_id": evt.get("call_id")})
             return
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)

@@ -95,11 +95,13 @@ class ComelitFcmClient(FcmPushClient):
 
 class FcmListener:
     def __init__(self, credentials: dict | None, on_creds: Callable[[dict], None],
-                 on_event: Callable[[dict], None]) -> None:
+                 on_event: Callable[[dict], None],
+                 on_push: Callable[[], None] | None = None) -> None:
         cfg = FcmRegisterConfig(
             project_id=FCM_PROJECT_ID, app_id=FCM_APP_ID, api_key=FCM_API_KEY,
             messaging_sender_id=FCM_SENDER_ID, bundle_id=FCM_ANDROID_PACKAGE)
         self._on_event = on_event
+        self._on_push = on_push
         self._client = ComelitFcmClient(self._on_message, cfg, credentials, on_creds)
 
     async def async_start(self) -> str:
@@ -111,8 +113,15 @@ class FcmListener:
     async def async_stop(self) -> None:
         await self._client.stop()
 
+    @property
+    def connected(self) -> bool:
+        """True while the connection to the FCM servers is up (logged in, listening)."""
+        return self._client.is_started()
+
     def _on_message(self, notification: dict, persistent_id: str, obj: Any = None) -> None:
         # persistent_ids are tracked by the library via the stored credentials
+        if self._on_push is not None:
+            self._on_push()            # any message proves the channel delivers
         data = notification.get("data", notification) if isinstance(notification, dict) else {}
         evt = parse_doorbell(data)
         snap = snapshot.snapshot_from_push(data)

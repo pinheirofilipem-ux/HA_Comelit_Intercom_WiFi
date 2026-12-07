@@ -49,7 +49,7 @@ def test_remote_device_from_endpoint_id():
     assert nimbus.remote_device_from_endpoint_ids(["x", eid])
 
 def test_renewal_reason():
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
     now = datetime(2026, 11, 21, tzinfo=timezone.utc)
     def ch(**kw):
         base = {"token": "T", "enabled": True, "expiresAt": "2027-11-17T11:53:36.585Z"}

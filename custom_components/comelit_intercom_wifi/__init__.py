@@ -24,6 +24,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers import service
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.importlib import async_import_module
@@ -36,6 +37,8 @@ from .const import (
     CONF_RESOLUTION,
     DEFAULT_RESOLUTION,
     DOMAIN,
+    ISSUE_CHANNEL,
+    ISSUE_DISCONNECTED,
     MANUFACTURER,
 )
 
@@ -50,6 +53,7 @@ PLATFORMS = [
     Platform.CAMERA,
     Platform.EVENT,
     Platform.IMAGE,
+    Platform.SENSOR,
 ]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -207,6 +211,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ComelitConfigEntry) -> b
 
 async def async_unload_entry(hass: HomeAssistant, entry: ComelitConfigEntry) -> bool:
     if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        if entry.runtime_data.doorbell is not None:
+            entry.runtime_data.doorbell.async_remove_issues()
         await entry.runtime_data.close()
     return unloaded
 
@@ -216,6 +222,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from .snapshot import async_delete_snapshot
 
     await async_delete_snapshot(hass, entry.entry_id)
+    for kind in (ISSUE_CHANNEL, ISSUE_DISCONNECTED):
+        ir.async_delete_issue(hass, DOMAIN, f"{kind}_{entry.entry_id}")
     channel_id = entry.data.get(CONF_CHANNEL_ID)
     if not channel_id:
         return
