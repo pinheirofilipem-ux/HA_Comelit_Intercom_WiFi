@@ -4,6 +4,7 @@ Registers a token in the Comelit app's Firebase project and dispatches doorbell 
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from .const import (EVENT_ANSWERED, EVENT_MISSED_CALL, EVENT_RING, FCM_ANDROID_P
                     FCM_APP_ID, FCM_PROJECT_ID, FCM_SENDER_ID)
 
 _LOGGER = logging.getLogger(__name__)
+REGISTER_TIMEOUT = 60   # s
 
 
 # Legacy ("Notifica") push, from ComelitFirebaseMessagingService.vipPushNotificationParser.
@@ -61,7 +63,25 @@ class ComelitFcmClient(FcmPushClient):
     decryption error shuts the whole client down. Here: parameters are found by name,
     padding is restored, and if the message is not decryptable/encrypted its app_data is
     passed on as the payload. Only key names are logged, never values.
+
+    It also waits for a reconnection to finish before reading again. The stock client keeps
+    reading the closed connection while the new one is being opened, counts the same stored
+    error three times within milliseconds and shuts down for good.
     """
+
+    async def _receive_msg(self):  # noqa: ANN202 - protobuf message
+        # Only the listen task reads, and never while it holds this lock itself.
+        if self.reset_lock is not None and self.reset_lock.locked():
+            async with self.reset_lock:
+                pass
+            if not self.do_listen:
+                return None
+        return await super()._receive_msg()
+
+    @property
+    def gave_up(self) -> bool:
+        """True once the library has stopped trying to connect; it never resumes by itself."""
+        return not self.do_listen or (bool(self.tasks) and self.tasks[0].done())
 
     def _handle_data_message(self, msg) -> None:  # noqa: ANN001 - protobuf stanza
         app = {x.key: x.value for x in msg.app_data}
@@ -97,12 +117,18 @@ class FcmListener:
     def __init__(self, credentials: dict | None, on_creds: Callable[[dict], None],
                  on_event: Callable[[dict], None],
                  on_push: Callable[[], None] | None = None) -> None:
-        cfg = FcmRegisterConfig(
+        self._config = FcmRegisterConfig(
             project_id=FCM_PROJECT_ID, app_id=FCM_APP_ID, api_key=FCM_API_KEY,
             messaging_sender_id=FCM_SENDER_ID, bundle_id=FCM_ANDROID_PACKAGE)
         self._on_event = on_event
         self._on_push = on_push
-        self._client = ComelitFcmClient(self._on_message, cfg, credentials, on_creds)
+        self._on_creds = on_creds
+        self._client = self._new_client(credentials)
+
+    def _new_client(self, credentials: dict | None,
+                    persistent_ids: list[str] | None = None) -> ComelitFcmClient:
+        return ComelitFcmClient(self._on_message, self._config, credentials, self._on_creds,
+                                received_persistent_ids=persistent_ids)
 
     async def async_start(self) -> str:
         """Register (or reuse) credentials, start listening, return the FCM token."""
@@ -110,13 +136,36 @@ class FcmListener:
         await self._client.start()
         return token
 
+    async def async_restart(self, *, register: bool = False) -> str:
+        """Replace the client by a fresh one and return the FCM token.
+
+        The stored credentials are reused as they are, unless `register` asks to check them
+        with Google again (which may produce a new token).
+        """
+        old = self._client
+        await self.async_stop()
+        self._client = self._new_client(old.credentials, old.persistent_ids)
+        if register or not old.credentials:
+            async with asyncio.timeout(REGISTER_TIMEOUT):
+                return await self.async_start()
+        await self._client.start()
+        return old.credentials["fcm"]["registration"]["token"]
+
     async def async_stop(self) -> None:
-        await self._client.stop()
+        if self._client.stopping_lock is not None:   # else never started: stop() would fail
+            await self._client.stop()
+        # stop() does nothing if the library is already shutting down: make sure no task stays
+        for task in self._client.tasks:
+            task.cancel()
 
     @property
     def connected(self) -> bool:
         """True while the connection to the FCM servers is up (logged in, listening)."""
         return self._client.is_started()
+
+    @property
+    def gave_up(self) -> bool:
+        return self._client.gave_up
 
     def _on_message(self, notification: dict, persistent_id: str, obj: Any = None) -> None:
         # persistent_ids are tracked by the library via the stored credentials

@@ -95,7 +95,8 @@ its push health on the **Comelit Intercom** device (diagnostic entities):
 
 **Settings → Repairs** shows a warning when the channel check fails twice in a row (24 h) or the
 push connection has been down for more than 30 minutes; it disappears by itself once things
-recover. If Comelit rejects the account (for example after a password change), Home Assistant
+recover. A lost push connection is re-established automatically (retrying at most every 15
+minutes), without reloading the integration. If Comelit rejects the account (for example after a password change), Home Assistant
 asks for the new password (reauthentication) instead.
 
 Entity ids get the area as prefix when the device is in an area, e.g.

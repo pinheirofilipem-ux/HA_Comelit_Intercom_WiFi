@@ -6,6 +6,7 @@ Imports firebase_messaging, so this module is only loaded when the doorbell is e
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,11 @@ from .snapshot import SnapshotError, async_fetch_snapshot, async_save_snapshot
 _LOGGER = logging.getLogger(__name__)
 CHECK_INTERVAL = timedelta(hours=12)   # access tokens last 7 days, channels ~1 year
 CONNECTION_POLL = timedelta(minutes=1)
+# Reconnecting when the FCM library gave up, or is stuck without a connection
+STUCK_AFTER = timedelta(minutes=5)      # the library's own retries take about 3 minutes
+RESTART_BACKOFF = (1, 2, 4, 8, 15)      # minutes until the next attempt; the last repeats
+TOKEN_CHECK_TRIES = 3
+REGISTER_AFTER = 3                      # attempts before checking the credentials again
 
 
 @dataclass
@@ -104,6 +110,9 @@ class DoorbellPush:
         self._fcm: FcmListener | None = None
         self._fcm_token = ""
         self._unsubs: list = []
+        self._restart_task: asyncio.Task | None = None
+        self._restarts = 0                         # since the connection was last up
+        self._last_restart: datetime | None = None
         self.health = PushHealth()
 
     async def async_start(self) -> None:
@@ -126,6 +135,10 @@ class DoorbellPush:
     async def async_stop(self) -> None:
         while self._unsubs:
             self._unsubs.pop()()
+        if self._restart_task is not None:
+            task, self._restart_task = self._restart_task, None
+            task.cancel()
+            await asyncio.wait([task])
         if self._fcm is not None:
             fcm, self._fcm = self._fcm, None
             await fcm.async_stop()
@@ -183,14 +196,47 @@ class DoorbellPush:
             if health.disconnected_since is not None:
                 _LOGGER.info("Doorbell push connection restored")
             health.disconnected_since = None
+            self._restarts, self._last_restart = 0, None
             self._set_issue(ISSUE_DISCONNECTED, False)
         elif health.disconnected_since is None:
             health.disconnected_since = _now()
         elif (_now() - health.disconnected_since).total_seconds() >= DISCONNECTED_ISSUE_AFTER:
             self._set_issue(ISSUE_DISCONNECTED, True)
+        if not connected and self._restart_due():
+            self._restarts += 1
+            self._last_restart = _now()
+            self._restart_task = self._hass.async_create_background_task(
+                self._async_restart(self._restarts), "comelit doorbell push restart")
         if connected != health.connected:
             health.connected = connected
             self._publish()
+
+    def _restart_due(self) -> bool:
+        if self._restart_task is not None and not self._restart_task.done():
+            return False
+        now = _now()
+        if not self._fcm.gave_up:     # still retrying by itself: leave it some time
+            return now - (self._last_restart or self.health.disconnected_since) >= STUCK_AFTER
+        if self._last_restart is None:
+            return True
+        wait = RESTART_BACKOFF[min(self._restarts, len(RESTART_BACKOFF)) - 1]
+        return now - self._last_restart >= timedelta(minutes=wait)
+
+    async def _async_restart(self, attempt: int) -> None:
+        _LOGGER.warning("Doorbell push connection lost, reconnecting (attempt %s)", attempt)
+        try:
+            token = await self._fcm.async_restart(register=attempt > REGISTER_AFTER)
+        except Exception as err:  # noqa: BLE001 - the library raises many types; retried later
+            _LOGGER.warning("Could not restart the doorbell push connection: %s",
+                            err or type(err).__name__)
+            return
+        if token != self._fcm_token:  # the cloud must send to the new token from now on
+            self._fcm_token = token
+            for _ in range(TOKEN_CHECK_TRIES):   # do not wait 12 h if this fails
+                await self._async_periodic_check()
+                if self.health.check_ok:
+                    break
+                await asyncio.sleep(CONNECTION_POLL.total_seconds())
 
     def _on_push(self) -> None:
         """Any FCM message arrived (may run outside the event loop thread)."""
