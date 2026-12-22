@@ -385,7 +385,8 @@ def _push(hass, monkeypatch, client=None):
     account = _channel_entry(hass)
     account.title = "user@example.invalid"
     push = doorbell_mod.DoorbellPush(hass, account, client or AsyncMock(), [])
-    push._fcm = Mock(connected=True)
+    push._fcm = Mock(connected=True, gave_up=False, async_stop=AsyncMock(),
+                     async_restart=AsyncMock(return_value=""))
     issues = {}
     monkeypatch.setattr(doorbell_mod.ir, "async_create_issue",
                         lambda hass_, domain, issue_id, **kw: issues.__setitem__(issue_id, kw))
@@ -446,6 +447,79 @@ async def test_long_disconnection_raises_issue_until_reconnected(hass, monkeypat
     push._fcm.connected = True
     push._poll_connection()
     assert issues == {} and push.health.connected and push.health.disconnected_since is None
+
+
+async def _poll(push, advance=None):
+    """One poll, `advance` later than the previous one; waits for the restart it starts."""
+    if advance and push._last_restart:
+        push._last_restart -= advance
+    if advance and push.health.disconnected_since:
+        push.health.disconnected_since -= advance
+    push._poll_connection()
+    if push._restart_task:
+        await push._restart_task
+
+
+async def test_push_restarts_with_backoff_after_the_library_gives_up(hass, monkeypatch):
+    from datetime import timedelta
+
+    _, push, _ = _push(hass, monkeypatch)
+    fcm = push._fcm
+    fcm.connected, fcm.gave_up = False, True
+    fcm.async_restart.side_effect = OSError("offline")
+    await _poll(push)
+    assert fcm.async_restart.await_count == 1          # at once, without waiting
+    await _poll(push)
+    assert fcm.async_restart.await_count == 1          # backing off
+    for count, minutes in enumerate((1, 2, 4, 8, 15, 15), start=2):
+        await _poll(push, timedelta(minutes=minutes, seconds=-5))
+        assert fcm.async_restart.await_count == count - 1
+        await _poll(push, timedelta(seconds=5))
+        assert fcm.async_restart.await_count == count  # never stops trying
+    assert [c.kwargs["register"] for c in fcm.async_restart.await_args_list[:4]] == [
+        False, False, False, True]
+    fcm.connected, fcm.gave_up = True, False
+    await _poll(push)
+    fcm.connected, fcm.gave_up = False, True
+    await _poll(push)
+    assert push._restarts == 1                         # starts over after a recovery
+
+
+async def test_push_restarts_when_stuck_but_not_while_retrying(hass, monkeypatch):
+    from datetime import timedelta
+
+    _, push, _ = _push(hass, monkeypatch)
+    push._fcm.connected = False
+    await _poll(push)
+    await _poll(push, timedelta(minutes=4))
+    push._fcm.async_restart.assert_not_awaited()
+    await _poll(push, timedelta(minutes=1))
+    push._fcm.async_restart.assert_awaited_once()
+
+
+async def test_push_restart_with_new_token_updates_the_channel(hass, monkeypatch):
+    _, push, _ = _push(hass, monkeypatch)
+    ensure = AsyncMock(side_effect=[ComelitError("offline"), None])
+    monkeypatch.setattr(doorbell_mod, "async_ensure_channel", ensure)
+    monkeypatch.setattr(doorbell_mod.asyncio, "sleep", AsyncMock())
+    push._fcm.async_restart.return_value = "NEW"
+    await push._async_restart(4)
+    assert ensure.await_count == 2 and ensure.await_args.args[-1] == "NEW"
+    assert push.health.check_ok
+
+
+async def test_stopping_cancels_a_running_restart(hass, monkeypatch):
+    import asyncio
+
+    _, push, _ = _push(hass, monkeypatch)
+    fcm = push._fcm
+    fcm.connected, fcm.gave_up = False, True
+    fcm.async_restart = lambda register: asyncio.sleep(3600)
+    push._poll_connection()
+    task = push._restart_task
+    await push.async_stop()
+    assert task.cancelled()
+    fcm.async_stop.assert_awaited_once()
 
 
 async def test_any_push_updates_last_push(hass, monkeypatch):

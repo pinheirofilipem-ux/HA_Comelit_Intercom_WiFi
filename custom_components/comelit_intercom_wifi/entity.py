@@ -25,14 +25,14 @@ class ComelitEntity(Entity):
     def __init__(self, entry: ConfigEntry, endpoint: Endpoint):
         self.entry = entry
         self.endpoint = endpoint
+        hub_id = getattr(entry.runtime_data, "hub_device_id", None)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, endpoint.id)},
             name=endpoint.name,
             manufacturer=MANUFACTURER,
             model="ViP endpoint",
+            **({"via_device_id": hub_id} if hub_id else {}),
         )
-        if hub_id := getattr(entry.runtime_data, "hub_device_id", None):
-            self._attr_device_info["via_device_id"] = hub_id
 
     def start_reauth(self):
         self.entry.async_start_reauth(self.hass)
