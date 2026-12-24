@@ -186,22 +186,77 @@ async def test_camera_auth_failure_requests_reauth_without_http_traceback(hass):
     account.async_start_reauth.assert_called_once_with(hass)
 
 
-async def test_mjpeg_stream_ends_cleanly_on_camera_failure(hass, monkeypatch):
+def _live_view(hass, monkeypatch, images):
+    """A camera whose next images are scripted, and an open MJPEG request for it."""
+    from custom_components.comelit_intercom_wifi import camera as camera_mod
     from homeassistant.components import camera as ha_camera
 
     account = entry()
     camera = ComelitCamera(account, account.runtime_data.endpoints[0])
     camera.hass = hass
-    camera.video.image.side_effect = ComelitError("Comelit request failed (HTTP 500)")
+    request = Mock()
+    request.transport.is_closing.return_value = False
+    script = iter(images)
+
+    async def image():
+        item = next(script, None)
+        if item is None:                      # end of the script: the viewer leaves
+            request.transport = None
+            raise ComelitError("no more")
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    camera.video = Mock(image=AsyncMock(side_effect=image), closed=False, retry_in=0)
     response = AsyncMock()
     monkeypatch.setattr(ha_camera.web, "StreamResponse", Mock(return_value=response))
-    request = Mock()
-    result = await ha_camera.async_get_still_stream(
-        request, camera.async_camera_image, "image/jpeg", camera.frame_interval
-    )
-    assert result is response
-    response.prepare.assert_awaited_once_with(request)
+    monkeypatch.setattr(camera_mod.asyncio, "sleep", AsyncMock())
+    return account, camera, request, response
+
+
+async def test_live_view_survives_failures_until_the_viewer_leaves(hass, monkeypatch):
+    _, camera, request, response = _live_view(hass, monkeypatch, [
+        ComelitError("Comelit request failed (HTTP 504)"), b"first",
+        ComelitError("No video frames arrived"), ComelitError("cooling down"), b"second"])
+    assert await camera.handle_async_mjpeg_stream(request) is response
+    sent = b"".join(call.args[0] for call in response.write.await_args_list)
+    assert b"first" in sent and b"second" in sent
+    assert camera.video.image.await_count == 6    # nothing is requested after the viewer left
+
+
+async def test_live_view_waits_for_the_cooldown_and_notices_the_viewer_leaving(
+        hass, monkeypatch):
+    from custom_components.comelit_intercom_wifi import camera as camera_mod
+
+    _, camera, request, _ = _live_view(hass, monkeypatch, [])
+    camera.video.retry_in = 30
+
+    async def leave(_delay):
+        request.transport.is_closing.return_value = True
+
+    camera_mod.asyncio.sleep.side_effect = leave
+    await camera.handle_async_mjpeg_stream(request)
+    camera.video.image.assert_not_awaited()
+
+
+async def test_live_view_ends_when_rejected_unloaded_or_without_images(hass, monkeypatch):
+    from custom_components.comelit_intercom_wifi import camera as camera_mod
+
+    account, camera, request, response = _live_view(
+        hass, monkeypatch, [ComelitAuthError("expired"), b"never"])
+    await camera.handle_async_mjpeg_stream(request)
+    account.async_start_reauth.assert_called_once_with(hass)
     response.write.assert_not_awaited()
+
+    _, camera, request, _ = _live_view(hass, monkeypatch, [b"never"])
+    camera.video.closed = True
+    await camera.handle_async_mjpeg_stream(request)
+    camera.video.image.assert_not_awaited()
+
+    _, camera, request, _ = _live_view(hass, monkeypatch, [b"never"])
+    monkeypatch.setattr(camera_mod, "STREAM_GIVE_UP", 0)
+    await camera.handle_async_mjpeg_stream(request)
+    camera.video.image.assert_not_awaited()
 
 
 async def test_recording_failure_remains_visible_to_caller(hass, tmp_path):

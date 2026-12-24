@@ -18,7 +18,11 @@ ICE_SERVERS = (
 IDLE_TIMEOUT = 10
 STARTUP_TIMEOUT = 60
 FRAME_TIMEOUT = 10
-RETRY_DELAY = 30
+RETRY_DELAYS = (1, 3, 8, 15, 30)   # s between video connections after consecutive failures
+AUTH_RETRY_DELAY = 30              # s: never insist with rejected credentials
+STABLE_AFTER = 30                  # s of video after which earlier failures are forgotten
+FAILURES_EXPIRE = 180              # s after which an earlier failure no longer counts
+STREAM_GIVE_UP = 120               # s without any image before a live view is ended
 
 # --- Config entry data / options ---------------------------------------------------------
 CONF_FCM_CREDENTIALS = "fcm_credentials"  # stored by HA, never logged
