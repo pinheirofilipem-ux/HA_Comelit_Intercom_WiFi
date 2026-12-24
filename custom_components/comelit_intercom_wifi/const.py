@@ -60,6 +60,9 @@ DISCONNECTED_ISSUE_AFTER = 1800   # s: FCM connection down this long
 ISSUE_CHANNEL = "push_channel_failing"
 ISSUE_DISCONNECTED = "push_disconnected"
 
+# Known endpoints (door, camera) absent from the device list: Repairs issue
+ISSUE_MISSING = "devices_missing"
+
 # "Ringing" binary sensor (the one to link to HomeKit)
 SNAPSHOT_WAIT = 4    # s: wait for this call's snapshot before turning on, then turn on anyway
 RING_MAX = 90        # s: switch off even if no answered/missed event arrives (a ring lasts 60 s)

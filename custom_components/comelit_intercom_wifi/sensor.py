@@ -30,13 +30,11 @@ class _HealthSensor(SensorEntity):
 
     def __init__(self, entry) -> None:
         self._entry = entry
+        # Kept here: the state is still read (to be stored) after the doorbell has stopped
+        self._health = entry.runtime_data.doorbell.health
         self._attr_translation_key = self._key
         self._attr_unique_id = f"{entry.entry_id}_{self._key}"
         self._attr_device_info = hub_device_info(entry)
-
-    @property
-    def _health(self):
-        return self._entry.runtime_data.doorbell.health
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

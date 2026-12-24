@@ -114,6 +114,10 @@
     "push_disconnected": {
       "title": "Comelit doorbell is not receiving pushes",
       "description": "The connection of {title} to the push service (Firebase Cloud Messaging) has been down for more than 30 minutes, so doorbell events cannot arrive. It reconnects by itself when the network allows; if this persists, check the internet connection of Home Assistant (outbound TCP to mtalk.google.com, port 5228) and reload the integration."
+    },
+    "devices_missing": {
+      "title": "Comelit devices are missing",
+      "description": "The Comelit cloud did not return these known devices of {title}: {devices}. Their entities (door release, live camera) are unavailable, so automations that use them do nothing. The integration keeps asking, at most every 30 minutes, and restores them by itself when they are back; reloading the integration asks immediately. If this persists, check that they still work in the Comelit app. If a device was really removed, delete its entity and this warning disappears."
     }
   }
 }

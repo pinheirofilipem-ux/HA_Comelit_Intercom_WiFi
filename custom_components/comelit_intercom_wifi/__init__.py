@@ -39,8 +39,10 @@ from .const import (
     DOMAIN,
     ISSUE_CHANNEL,
     ISSUE_DISCONNECTED,
+    ISSUE_MISSING,
     MANUFACTURER,
 )
+from .missing import MissingEndpoints
 
 if TYPE_CHECKING:
     from .doorbell import DoorbellPush
@@ -192,6 +194,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ComelitConfigEntry) -> b
         await data.close()
         raise
 
+    missing = MissingEndpoints(hass, entry, client)
+    entry.async_on_unload(missing.async_stop)
+    missing.async_start(endpoints)
+
     async def stop(event):
         await data.close()
 
@@ -222,7 +228,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from .snapshot import async_delete_snapshot
 
     await async_delete_snapshot(hass, entry.entry_id)
-    for kind in (ISSUE_CHANNEL, ISSUE_DISCONNECTED):
+    for kind in (ISSUE_CHANNEL, ISSUE_DISCONNECTED, ISSUE_MISSING):
         ir.async_delete_issue(hass, DOMAIN, f"{kind}_{entry.entry_id}")
     channel_id = entry.data.get(CONF_CHANNEL_ID)
     if not channel_id:

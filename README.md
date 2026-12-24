@@ -147,6 +147,11 @@ Each **Activate** button sends one `value: true` command; the device controls th
 timing. Pressing it opens the real door immediately. Failed commands are never replayed, and
 there is no lock-state entity because the API does not report one.
 
+Comelit's cloud sometimes leaves a device out of its list when the integration starts, and the
+button (or camera) is then unavailable. **Settings → Repairs** names the missing devices, and the
+integration asks again after 1, 2, 5, 15 and then every 30 minutes, restoring the same entities
+once they are back. If a device was really removed, delete its entity to stop the warning.
+
 ## Command-line tools (`tools/`, run on your own computer, your own account)
 - `tools/door_unlock/`: list locks/relays, send a one-shot release (standard library only).
 - `tools/video_stream/`: list cameras, record MP4 clips, diagnose WebRTC (own venv:
