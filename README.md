@@ -198,3 +198,6 @@ cloud mocked; it is separate because that plugin blocks the sockets the WebRTC t
 GitHub Actions (`.github/workflows/ci.yml`) runs both, plus `hassfest` (Home Assistant's
 integration validator) and the HACS validation (skipped while the repository is private: the
 HACS action only validates public repositories), on every pull request and push to `main`.
+
+## License
+[MIT](LICENSE)
