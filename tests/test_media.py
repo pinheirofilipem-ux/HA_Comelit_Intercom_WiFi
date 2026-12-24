@@ -307,7 +307,7 @@ async def test_failed_start_is_rate_limited_and_later_recovers(monkeypatch, erro
             with pytest.raises(error_type, match="cooling down"):
                 await manager.image()
         assert attempts == 1
-        # Simulate the cooldown expiring without a real 30-second delay.
+        # Simulate the cooldown expiring without a real delay.
         manager._retry_after = 0
         assert await manager.image() == b"jpeg"
         assert attempts == 2
@@ -374,3 +374,87 @@ async def test_shutdown_cancels_recording_and_removes_temporary_output(
     assert task.cancelled()
     assert output.read_bytes() == b"old"
     assert not list(tmp_path.glob(".comelit-*"))
+
+
+# --- Reconnecting -------------------------------------------------------------------------
+class ScriptedSession:
+    """start() raises the next scripted error, or connects when it is None."""
+
+    def __init__(self, script):
+        self.script, self.failure, self.closed = script, None, False
+
+    async def start(self):
+        if self.script and (error := self.script.pop(0)):
+            raise error
+
+    async def image(self):
+        if self.failure:
+            raise ComelitError(self.failure)
+        return b"jpeg"
+
+    async def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+async def scripted(monkeypatch):
+    script, sessions = [], []
+
+    def create(*args):
+        sessions.append(ScriptedSession(script))
+        return sessions[-1]
+
+    monkeypatch.setattr(media, "VideoSession", create)
+    manager = media.VideoManager(AsyncMock(), "cam", "HD")
+    yield manager, script, sessions
+    await manager.close()
+
+
+async def test_connection_dropped_while_unused_is_replaced_at_once(scripted):
+    manager, _, sessions = scripted
+    assert await manager.image() == b"jpeg"
+    sessions[0].failure = "Video frames stopped arriving"
+    assert await manager.image() == b"jpeg"
+    assert len(sessions) == 2 and sessions[0].closed
+
+
+async def test_reconnections_are_spaced_out_until_video_is_stable(scripted):
+    manager, script, _ = scripted
+    script += [ComelitError("Comelit request failed (HTTP 504)")] * 6
+    delays = []
+    for _ in range(6):
+        with pytest.raises(ComelitError, match="HTTP 504"):
+            await manager.image()
+        delays.append(round(manager.retry_in))
+        manager._retry_after = 0
+    assert delays == [1, 3, 8, 15, 30, 30]
+    # Video that fails again soon does not reset the waits; stable video does.
+    for age, expected in ((5, 30), (60, 1)):
+        assert await manager.image() == b"jpeg"
+        assert manager.retry_in == 0
+        manager._session_since -= age
+        with pytest.raises(ComelitError, match="stalled"):
+            async with manager.acquire():
+                raise ComelitError("stalled")
+        assert round(manager.retry_in) == expected
+        manager._retry_after = 0
+
+
+async def test_old_failures_do_not_add_up(scripted):
+    manager, script, _ = scripted
+    script += [ComelitError("HTTP 504")] * 3
+    for expected in (1, 3, 1):
+        with pytest.raises(ComelitError, match="504"):
+            await manager.image()
+        assert round(manager.retry_in) == expected
+        manager._retry_after = 0
+        if expected == 3:
+            manager._failed_at -= 180
+
+
+async def test_rejected_account_is_not_retried_quickly(scripted):
+    manager, script, _ = scripted
+    script.append(ComelitAuthError("expired"))
+    with pytest.raises(ComelitAuthError):
+        await manager.image()
+    assert round(manager.retry_in) == 30

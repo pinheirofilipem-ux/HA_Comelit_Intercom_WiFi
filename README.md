@@ -120,8 +120,9 @@ answered / missed call (or after 90 s). The snapshot camera has no video stream.
 
 ## Live video, snapshots and recordings
 Video connections start on demand, are shared between viewers and recordings, and close
-after 10 s without consumers. A cold start can take tens of seconds. After a failure the
-integration waits at least 30 s before reconnecting.
+after 10 s without consumers. A cold start can take tens of seconds. If the video fails or stops,
+an open live view stays open and the integration reconnects by itself, waiting 1, 3, 8, 15 and
+then 30 s between attempts. It stops when the view is closed, or after 2 minutes without an image.
 
 ```yaml
 type: picture-entity

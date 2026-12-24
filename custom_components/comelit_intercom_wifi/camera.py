@@ -6,17 +6,18 @@
   (which exposes cameras, not image entities) doorbell notification.
 """
 
+import asyncio
 import logging
 from pathlib import Path
 
 import av
-from homeassistant.components.camera import Camera
+from homeassistant.components.camera import Camera, async_get_still_stream
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .api import ComelitAuthError, ComelitError
-from .const import SIGNAL_SNAPSHOT
+from .const import SIGNAL_SNAPSHOT, STREAM_GIVE_UP
 from .entity import ComelitEntity, endpoint_unique_id, hub_device_info
 from .snapshot import async_load_snapshot, placeholder_image
 
@@ -50,17 +51,44 @@ class ComelitCamera(ComelitEntity, Camera):
         self.video = entry.runtime_data.videos[endpoint.id]
         self._attr_is_recording = False
         self._image_failed = False
+        self._auth_rejected = False
+
+    async def handle_async_still_stream(self, request, interval):
+        """Keep a live view open while the video reconnects.
+
+        Home Assistant ends the stream at the first missing image, and the viewer would then
+        have to close and open the camera again.
+        """
+        async def next_image():
+            loop = asyncio.get_running_loop()
+            give_up = loop.time() + STREAM_GIVE_UP
+            while loop.time() < give_up and not self.video.closed:
+                # Nothing is written while waiting, so a viewer who left must be noticed here:
+                # otherwise the monitor would be called for nobody.
+                if request.transport is None or request.transport.is_closing():
+                    return None
+                if (wait := self.video.retry_in) > 0:
+                    await asyncio.sleep(min(wait, 1))
+                    continue
+                if (image := await self.async_camera_image()) or self._auth_rejected:
+                    return image
+                await asyncio.sleep(0.1)
+            return None
+
+        return await async_get_still_stream(request, next_image, self.content_type, interval)
 
     async def async_camera_image(self, width=None, height=None):
         try:
             image = await self.video.image()
         except ComelitAuthError as err:
+            self._auth_rejected = True
             self.start_reauth()
             self._report_image_failure(err)
             return None
         except (ComelitError, TimeoutError) as err:
             self._report_image_failure(err)
             return None
+        self._auth_rejected = False
         if self._image_failed:
             _LOGGER.info("Comelit camera %s video recovered", self.endpoint.name)
             self._image_failed = False

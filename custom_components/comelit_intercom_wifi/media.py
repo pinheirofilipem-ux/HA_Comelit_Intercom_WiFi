@@ -21,12 +21,15 @@ from aiortc import (
 )
 from aiortc.mediastreams import MediaStreamError
 
-from .api import ComelitClient, ComelitError
+from .api import ComelitAuthError, ComelitClient, ComelitError
 from .const import (
+    AUTH_RETRY_DELAY,
+    FAILURES_EXPIRE,
     FRAME_TIMEOUT,
     ICE_SERVERS,
     IDLE_TIMEOUT,
-    RETRY_DELAY,
+    RETRY_DELAYS,
+    STABLE_AFTER,
     STARTUP_TIMEOUT,
 )
 
@@ -304,9 +307,40 @@ class VideoManager:
         self._image_task: asyncio.Task | None = None
         self._retry_after = 0.0
         self._retry_error: tuple[type[ComelitError], str] | None = None
+        self._failures = 0                        # consecutive, without stable video between
+        self._failed_at = 0.0
+        self._session_since: float | None = None  # when the current session started
 
-    def _defer_retry(self, error: ComelitError) -> None:
-        self._retry_after = asyncio.get_running_loop().time() + RETRY_DELAY
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def retry_in(self) -> float:
+        """Seconds until a new connection may be tried (0: now)."""
+        if self._retry_error is None:
+            return 0
+        return max(0, self._retry_after - asyncio.get_running_loop().time())
+
+    def _defer_retry(self, error: ComelitError, *, dropped_unused: bool = False) -> None:
+        """Space out reconnections: soon after a first failure, later if they repeat.
+
+        A connection that the monitor dropped while nobody was watching is not worth a wait
+        the first time: the viewer who finds it broken gets a new one at once.
+        """
+        now = asyncio.get_running_loop().time()
+        stable = self._session_since is not None and now - self._session_since >= STABLE_AFTER
+        if stable or now - self._failed_at >= FAILURES_EXPIRE:
+            self._failures = 0
+        self._session_since, self._failed_at = None, now
+        self._failures += 1
+        if isinstance(error, ComelitAuthError):
+            delay = AUTH_RETRY_DELAY
+        elif dropped_unused and self._failures == 1:
+            delay = 0
+        else:
+            delay = RETRY_DELAYS[min(self._failures, len(RETRY_DELAYS)) - 1]
+        self._retry_after = now + delay
         self._retry_error = (type(error), str(error))
 
     @asynccontextmanager
@@ -324,7 +358,8 @@ class VideoManager:
                     self._idle = None
                 if self._session and (self._session.failure or self._session.closed):
                     self._defer_retry(
-                        ComelitError(self._session.failure or "Video session closed")
+                        ComelitError(self._session.failure or "Video session closed"),
+                        dropped_unused=not self._users,
                     )
                     await self._session.close()
                     self._session = None
@@ -344,6 +379,7 @@ class VideoManager:
                         self._defer_retry(err)
                         raise
                     self._session = session
+                    self._session_since = asyncio.get_running_loop().time()
                     self._retry_error = None
                 self._users += 1
                 acquired = True
