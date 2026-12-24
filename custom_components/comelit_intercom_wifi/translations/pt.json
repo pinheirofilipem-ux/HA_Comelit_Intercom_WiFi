@@ -114,6 +114,10 @@
     "push_disconnected": {
       "title": "A campainha Comelit não está a receber pushes",
       "description": "A ligação de {title} ao serviço de push (Firebase Cloud Messaging) está em baixo há mais de 30 minutos, por isso os eventos da campainha não conseguem chegar. Volta a ligar sozinha quando a rede o permitir; se continuar, verifique a ligação à internet do Home Assistant (TCP de saída para mtalk.google.com, porta 5228) e recarregue a integração."
+    },
+    "devices_missing": {
+      "title": "Faltam dispositivos Comelit",
+      "description": "A cloud da Comelit não devolveu estes dispositivos já conhecidos de {title}: {devices}. As respetivas entidades (abertura da porta, câmara em direto) estão indisponíveis, por isso as automações que as usam não fazem nada. A integração continua a pedi-los, no máximo a cada 30 minutos, e repõe-nos sozinha quando voltarem; recarregar a integração pede logo. Se continuar, verifique se ainda funcionam na app Comelit. Se um dispositivo foi mesmo removido, elimine a sua entidade e este aviso desaparece."
     }
   }
 }

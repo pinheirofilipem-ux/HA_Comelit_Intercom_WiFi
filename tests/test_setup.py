@@ -1,6 +1,6 @@
 """Load the whole integration in a real Home Assistant core (Comelit cloud and FCM mocked)."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -18,12 +18,15 @@ if not any(
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import restore_state
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 import custom_components.comelit_intercom_wifi as integration
 from custom_components.comelit_intercom_wifi import doorbell
-from custom_components.comelit_intercom_wifi.api import Endpoint
+from custom_components.comelit_intercom_wifi.api import ComelitAuthError, ComelitError, Endpoint
 from custom_components.comelit_intercom_wifi.const import DOMAIN
 
 ENDPOINTS = [
@@ -156,3 +159,104 @@ async def test_fcm_credential_updates_do_not_reload_but_options_do(hass, cloud):
     await hass.async_block_till_done()
     assert push.async_start.await_count == 2
     assert entry.state is ConfigEntryState.LOADED
+
+
+# --- Known endpoints left out of the device list -----------------------------------------
+BUTTON = "button.fechadura_entrada_activate"
+
+
+async def _advance(hass, freezer, seconds):
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+def _issue(hass, entry):
+    return ir.async_get(hass).async_get_issue(DOMAIN, f"devices_missing_{entry.entry_id}")
+
+
+async def _set_up_then_reload_with(hass, client, endpoints):
+    entry = add_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _issue(hass, entry) is None
+    client.discover.return_value = endpoints
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+@pytest.mark.parametrize("incomplete", [
+    ENDPOINTS[:1],                                               # the lock is not listed
+    [ENDPOINTS[0], Endpoint("lock#1", "Fechadura entrada", (), ())],   # it cannot open
+])
+async def test_missing_lock_is_reported_and_restored(hass, cloud, freezer, incomplete):
+    client, _ = cloud
+    entry = await _set_up_then_reload_with(hass, client, incomplete)
+    assert hass.states.get(BUTTON).state == "unavailable"
+    assert _issue(hass, entry).translation_placeholders["devices"] == "Fechadura entrada"
+
+    client.discover.side_effect = ComelitError("offline")        # keeps trying
+    await _advance(hass, freezer, 61)
+    assert hass.states.get(BUTTON).state == "unavailable" and _issue(hass, entry)
+    client.discover.side_effect = None
+    client.discover.return_value = ENDPOINTS
+    await _advance(hass, freezer, 121)
+    assert hass.states.get(BUTTON).state == "unknown"            # back, never pressed
+    assert _issue(hass, entry) is None
+    client.release.assert_not_awaited()                          # recovery never opens the door
+
+    calls = client.discover.await_count
+    await _advance(hass, freezer, 3600)
+    assert client.discover.await_count == calls                  # and stops asking
+
+
+async def test_missing_devices_do_not_replace_others_that_work(hass, cloud, freezer):
+    client, _ = cloud
+    entry = await _set_up_then_reload_with(hass, client, ENDPOINTS[:1])
+    client.discover.return_value = ENDPOINTS[1:]                 # the lock, but no camera
+    await _advance(hass, freezer, 61)
+    assert hass.states.get("camera.entrada").state != "unavailable"
+    assert _issue(hass, entry)
+
+
+async def test_deleting_a_removed_device_clears_the_issue(hass, cloud, freezer):
+    client, _ = cloud
+    entry = await _set_up_then_reload_with(hass, client, ENDPOINTS[:1])
+    er.async_get(hass).async_remove(BUTTON)
+    await _advance(hass, freezer, 61)
+    assert _issue(hass, entry) is None
+
+
+async def test_unloading_stops_asking_for_missing_devices(hass, cloud, freezer):
+    client, _ = cloud
+    entry = await _set_up_then_reload_with(hass, client, ENDPOINTS[:1])
+    calls = client.discover.await_count
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert _issue(hass, entry) is None
+    await _advance(hass, freezer, 3600)
+    assert client.discover.await_count == calls
+
+
+async def test_rejected_account_while_waiting_starts_reauth_once(hass, cloud, freezer):
+    client, _ = cloud
+    entry = await _set_up_then_reload_with(hass, client, ENDPOINTS[:1])
+    client.discover.side_effect = ComelitAuthError("rejected")
+    for _ in range(2):
+        calls = client.discover.await_count
+        await _advance(hass, freezer, 3600)
+    assert client.discover.await_count == calls                  # do not lock the account
+    assert any(entry.async_get_active_flows(hass, {"reauth"}))
+
+
+async def test_last_push_is_stored_when_home_assistant_stops(hass, cloud, caplog):
+    _, push = cloud
+    entry = add_entry(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    push.health.last_push = datetime(2026, 12, 7, 18, 0, tzinfo=timezone.utc)
+    await entry.runtime_data.close()                             # what the stop event does
+    stored = {s.state.entity_id: s for s in restore_state.async_get(hass).async_get_stored_states()}
+    data = stored["sensor.comelit_intercom_last_push"].extra_data.as_dict()
+    assert data["native_value"]["isoformat"] == "2026-12-07T18:00:00+00:00"
+    assert "Error getting extra restore state data" not in caplog.text

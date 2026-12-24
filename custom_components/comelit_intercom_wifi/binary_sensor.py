@@ -117,12 +117,9 @@ class ComelitPushConnected(BinarySensorEntity):
 
     def __init__(self, entry) -> None:
         self._entry = entry
+        self._health = entry.runtime_data.doorbell.health
         self._attr_unique_id = f"{entry.entry_id}_push_connected"
         self._attr_device_info = hub_device_info(entry)
-
-    @property
-    def _health(self):
-        return self._entry.runtime_data.doorbell.health
 
     @property
     def is_on(self) -> bool:
